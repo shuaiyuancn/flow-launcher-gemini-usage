@@ -1,0 +1,12 @@
+{
+  "ID": "2002B22AA36D481A9E0C7CB7849AD76A",
+  "ActionKeyword": "gem",
+  "Name": "Gemini Usage",
+  "Description": "Show Gemini CLI token usage and estimated API spend from local logs",
+  "Author": "Shuai Yuan",
+  "Version": "1.0.0",
+  "Language": "python",
+  "Website": "https://github.com/shuaiyuan/flow-launcher-gemini-usage",
+  "IcoPath": "Images\\icon.png",
+  "ExecuteFileName": "main.py"
+}

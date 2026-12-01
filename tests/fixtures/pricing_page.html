@@ -1,0 +1,146 @@
+<!doctype html>
+<!--
+  Hand-written minimal test fixture for gemini_usage.pricing.parse_pricing_html.
+  This is NOT a copy of Google's live pricing page; it reproduces only the
+  minimal section/tab/table markup structure that the parser relies on.
+-->
+<html lang="en">
+<head><meta charset="utf-8"><title>Pricing Fixture</title></head>
+<body>
+<pre>
+## Gemini 4 Neon
+
+[`gemini-4-neon`](/docs/models/gemini-4-neon)
+
+{% tabs %}
+{% tab title=&quot;Standard&quot; %}
+{% table %}
+* Feature
+* Free Tier
+* Paid Tier, per 1M tokens in USD
+
+---
+
+* Input price
+* Not available
+* $3.00
+
+---
+
+* Output price
+* Not available
+* $15.00
+
+---
+
+* Context caching price
+* Not available
+* $0.15
+{% /table %}
+{% /tab %}
+{% /tabs %}
+
+## Gemini 4 Carbon
+
+[`gemini-4-carbon`](/docs/models/gemini-4-carbon)
+
+{% tabs %}
+{% tab title=&quot;Standard&quot; %}
+{% table %}
+* Feature
+* Free Tier
+* Paid Tier, per 1M tokens in USD
+
+---
+
+* Input price
+* Not available
+* $2.00 through November 30, 2026.
+$4.00 starting December 1, 2026.
+
+---
+
+* Output price
+* Not available
+* $10.00 through November 30, 2026.
+$20.00 starting December 1, 2026.
+
+---
+
+* Context caching price
+* Not available
+* $0.10 through November 30, 2026.
+$0.20 starting December 1, 2026.
+{% /table %}
+{% /tab %}
+{% /tabs %}
+
+## Gemini 3.8 Flash
+
+[`gemini-3.8-flash`](/docs/models/gemini-3.8-flash)
+
+{% tabs %}
+{% tab title=&quot;Standard&quot; %}
+{% table %}
+* Feature
+* Free Tier
+* Paid Tier, per 1M tokens in USD
+
+---
+
+* Input price
+* Free of charge
+* $0.75 through December 31, 2026.
+$1.50 starting January 1, 2027.
+
+---
+
+* Output price
+* Free of charge
+* $3.75 through December 31, 2026.
+$7.50 starting January 1, 2027.
+
+---
+
+* Context caching price
+* Free of charge
+* $0.075 through December 31, 2026.
+$0.15 starting January 1, 2027.
+{% /table %}
+{% /tab %}
+{% /tabs %}
+
+## Gemini Test Model
+
+[`gemini-test-model`](/docs/models/gemini-test-model)
+
+{% tabs %}
+{% tab title=&quot;Standard&quot; %}
+{% table %}
+* Feature
+* Free Tier
+* Paid Tier, per 1M tokens in USD
+
+---
+
+* Input price
+* Not available
+* $1.00
+
+---
+
+* Output price
+* Not available
+* $2.00
+
+---
+
+* Context caching price
+* Not available
+* $0.10
+{% /table %}
+{% /tab %}
+{% /tabs %}
+</pre>
+</body>
+</html>

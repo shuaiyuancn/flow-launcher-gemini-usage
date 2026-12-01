@@ -1,0 +1,17 @@
+# Runtime caches & generated report
+usage_cache.json
+pricing_cache.json
+*.json.tmp
+gemini-usage.html
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test output
+.coverage
+htmlcov/
+.pytest_cache/
+test-results/
+*.log
