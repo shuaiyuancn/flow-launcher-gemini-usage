@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -282,6 +283,44 @@ class TestMainHandlersAndSubprocess(unittest.TestCase):
             report_file = Path(opened[0])
             self.assertTrue(report_file.is_file())
             self.assertIn("Gemini CLI usage", report_file.read_text(encoding="utf-8"))
+
+    def test_main_subprocess_with_gemini_cli_and_pi_sources(self) -> None:
+        pi_fixture = PROJECT_ROOT / "tests" / "fixtures" / "pi_session.jsonl"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            data_dir = root / "data"
+            data_dir.mkdir()
+            self._write_fixture_home(home)
+
+            pi_dir = home / ".pi" / "agent" / "sessions" / "--demo--"
+            pi_dir.mkdir(parents=True)
+            (pi_dir / "2026-12-01T10-00-00-000Z_fixture.jsonl").write_text(
+                pi_fixture.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+
+            # Empty query still returns 5 rows
+            rc, out, _ = self._run_main(
+                json.dumps({"method": "query", "parameters": [""]}), home, data_dir
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(out["result"]), 5)
+            all_time_preview = out["result"][3]["Preview"]["Description"]
+            self.assertIn("Gemini CLI", all_time_preview)
+            self.assertIn("pi:", all_time_preview)
+
+            # `sources` query returns 2 rows (gemini-cli and pi)
+            t0 = time.monotonic()
+            rc_s, out_s, _ = self._run_main(
+                json.dumps({"method": "query", "parameters": ["sources"]}), home, data_dir
+            )
+            elapsed = time.monotonic() - t0
+            self.assertEqual(rc_s, 0)
+            self.assertLess(elapsed, 1.0)
+            self.assertEqual(len(out_s["result"]), 2)
+            titles = [r["Title"] for r in out_s["result"]]
+            self.assertTrue(any("Gemini CLI" in t for t in titles))
+            self.assertTrue(any(t.startswith("pi ") for t in titles))
 
 
 if __name__ == "__main__":

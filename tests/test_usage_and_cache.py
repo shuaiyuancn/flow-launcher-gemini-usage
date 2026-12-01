@@ -16,6 +16,8 @@ if _PROJECT_ROOT not in sys.path:
 
 from gemini_usage import cache, pricing, usage
 
+PI_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "pi_session.jsonl"
+
 
 def _write_jsonl(path: Path, lines: list[str | dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -402,6 +404,282 @@ class TestUsageCache(unittest.TestCase):
             res = cache.load_all_file_records(home_dir=home, data_dir=data_dir)
             self.assertEqual(len(res), 1)
             self.assertEqual(len(res[0].records), 1)
+
+
+class TestPiParsingAndAggregation(unittest.TestCase):
+    def test_parse_pi_fixture_filters_normalises_dedups_and_skips_malformed(self) -> None:
+        self.assertTrue(PI_FIXTURE_PATH.is_file(), "pi_session.jsonl fixture must exist")
+        records = usage.parse_pi_session_file(PI_FIXTURE_PATH)
+        # Expect exactly 3 records:
+        # 1) resp-neon-exact (deduped from 2 lines; last wins)
+        # 2) resp-cw-1 (with cacheWrite=300)
+        # 3) a-local-dup (no responseId, deduped by record id within file; last wins)
+        self.assertEqual(len(records), 3)
+        for rec in records:
+            self.assertEqual(rec.source, usage.SOURCE_PI)
+
+        by_model = {r.model: r for r in records}
+        self.assertEqual(
+            set(by_model.keys()),
+            {"gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash"},
+        )
+
+        # 1) gemini-4-neon: input=2125, output=132, cacheRead=1805, cacheWrite=0, reasoning=88
+        neon = by_model["gemini-4-neon"]
+        self.assertEqual(neon.msg_id, "resp-neon-exact")
+        self.assertEqual(neon.input_tokens, 2125 + 1805)
+        self.assertEqual(neon.cached_tokens, 1805)
+        self.assertEqual(neon.output_tokens, 132 - 88)
+        self.assertEqual(neon.thoughts_tokens, 88)
+
+        # 2) gemini-4-carbon: input=1000, cacheWrite=300, cacheRead=500, output=200, reasoning=60
+        carbon = by_model["gemini-4-carbon"]
+        self.assertEqual(carbon.msg_id, "resp-cw-1")
+        self.assertEqual(carbon.input_tokens, 1000 + 300 + 500)
+        self.assertEqual(carbon.cached_tokens, 500)
+        self.assertEqual(carbon.output_tokens, 200 - 60)
+        self.assertEqual(carbon.thoughts_tokens, 60)
+
+        # 3) gemini-3.8-flash: fallback dedup by record id ("a-local-dup"), last wins
+        flash = by_model["gemini-3.8-flash"]
+        self.assertEqual(flash.input_tokens, 400 + 100)
+        self.assertEqual(flash.cached_tokens, 100)
+        self.assertEqual(flash.output_tokens, 50 - 10)
+        self.assertEqual(flash.thoughts_tokens, 10)
+
+    def test_pi_gemini_4_neon_exact_cost_no_double_count_and_ignores_pi_cost(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pi-exact.jsonl"
+            _write_jsonl(
+                p,
+                [
+                    {
+                        "type": "message",
+                        "id": "m-exact",
+                        "timestamp": "2026-12-01T12:00:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "provider": "google",
+                            "model": "gemini-4-neon",
+                            "responseId": "resp-exact-cost",
+                            "usage": {
+                                "input": 2125,
+                                "output": 132,
+                                "cacheRead": 1805,
+                                "cacheWrite": 0,
+                                "reasoning": 88,
+                                "totalTokens": 4062,
+                                # Deliberately wrong recorded cost to ensure plugin uses its own price table
+                                "cost": {"total": 123.45},
+                            },
+                        },
+                    }
+                ],
+            )
+            recs = usage.parse_pi_session_file(p)
+            self.assertEqual(len(recs), 1)
+            summary = usage.aggregate_records(
+                [usage.FileRecords(path=str(p), mtime=10.0, records=recs, source=usage.SOURCE_PI)],
+                pricing.BUNDLED_PRICES,
+                local_tz=dt.timezone.utc,
+            )
+            ms = summary.models["gemini-4-neon"]
+            expected_in = 2125 * 3.0 / 1e6
+            expected_cached = 1805 * 0.15 / 1e6
+            expected_out = 132 * 15.0 / 1e6
+            expected_total = (2125 * 3.0 + 1805 * 0.15 + 132 * 15.0) / 1e6
+            self.assertAlmostEqual(ms.cost_input or 0.0, expected_in, places=10)
+            self.assertAlmostEqual(ms.cost_cached or 0.0, expected_cached, places=10)
+            self.assertAlmostEqual(ms.cost_output or 0.0, expected_out, places=10)
+            self.assertAlmostEqual(ms.cost_total or 0.0, expected_total, places=10)
+            self.assertEqual(ms.total_tokens, 4062)
+
+            ss = summary.sources[usage.SOURCE_PI]
+            self.assertAlmostEqual(ss.cost_total or 0.0, expected_total, places=10)
+            self.assertEqual(ss.calls, 1)
+            self.assertEqual(ss.sessions, 1)
+
+    def test_pi_cross_file_response_id_dedup_and_file_local_id_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = Path(tmp) / "s1.jsonl"
+            p2 = Path(tmp) / "s2.jsonl"
+            _write_jsonl(
+                p1,
+                [
+                    {
+                        "type": "message",
+                        "id": "same-local-id",
+                        "timestamp": "2026-12-01T10:00:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "provider": "google",
+                            "model": "gemini-4-neon",
+                            "responseId": "shared-resp-id",
+                            "usage": {"input": 100, "output": 10, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0},
+                        },
+                    },
+                    {
+                        "type": "message",
+                        "id": "local-only-id",
+                        "timestamp": "2026-12-01T10:01:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "provider": "google",
+                            "model": "gemini-4-neon",
+                            "usage": {"input": 200, "output": 20, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0},
+                        },
+                    },
+                ],
+            )
+            _write_jsonl(
+                p2,
+                [
+                    {
+                        "type": "message",
+                        "id": "diff-local-id",
+                        "timestamp": "2026-12-01T10:05:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "provider": "google",
+                            "model": "gemini-4-neon",
+                            "responseId": "shared-resp-id",
+                            "usage": {"input": 500, "output": 50, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0},
+                        },
+                    },
+                    {
+                        "type": "message",
+                        "id": "local-only-id",
+                        "timestamp": "2026-12-01T10:06:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "provider": "google",
+                            "model": "gemini-4-neon",
+                            "usage": {"input": 300, "output": 30, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0},
+                        },
+                    },
+                ],
+            )
+            f1 = usage.FileRecords(path=str(p1), mtime=10.0, records=usage.parse_pi_session_file(p1), source=usage.SOURCE_PI)
+            f2 = usage.FileRecords(path=str(p2), mtime=20.0, records=usage.parse_pi_session_file(p2), source=usage.SOURCE_PI)
+            summary = usage.aggregate_records([f1, f2], pricing.BUNDLED_PRICES, local_tz=dt.timezone.utc)
+            m = summary.models["gemini-4-neon"]
+            # shared-resp-id deduped (500/50 wins), plus both file-local records (200/20 and 300/30)
+            self.assertEqual(m.calls, 3)
+            self.assertEqual(m.input_tokens, 500 + 200 + 300)
+            self.assertEqual(m.output_tokens, 50 + 20 + 30)
+            self.assertEqual(summary.sources[usage.SOURCE_PI].sessions, 2)
+
+    def test_pi_local_day_bucketing_and_date_aware_pricing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "tz.jsonl"
+            _write_jsonl(
+                p,
+                [
+                    {
+                        "type": "message",
+                        "id": "c1",
+                        "timestamp": "2026-11-30T23:30:00Z",
+                        "message": {
+                            "role": "assistant",
+                            "provider": "google",
+                            "model": "gemini-4-carbon",
+                            "responseId": "resp-tz-1",
+                            "usage": {
+                                "input": 500_000,
+                                "cacheRead": 500_000,
+                                "cacheWrite": 0,
+                                "output": 200_000,
+                                "reasoning": 100_000,
+                            },
+                        },
+                    }
+                ],
+            )
+            recs = usage.parse_pi_session_file(p)
+            files = [usage.FileRecords(path=str(p), mtime=10.0, records=recs, source=usage.SOURCE_PI)]
+
+            # UTC+2 -> 2026-12-01 (new price: 4/20/0.20)
+            agg_plus2 = usage.aggregate_records(files, pricing.BUNDLED_PRICES, local_tz=dt.timezone(dt.timedelta(hours=2)))
+            self.assertEqual(list(agg_plus2.days.keys()), ["2026-12-01"])
+            self.assertAlmostEqual(agg_plus2.days["2026-12-01"].cost_total or 0.0, 2.0 + 0.1 + 4.0, places=6)
+
+            # UTC-5 -> 2026-11-30 (old price: 2/10/0.10)
+            agg_minus5 = usage.aggregate_records(files, pricing.BUNDLED_PRICES, local_tz=dt.timezone(dt.timedelta(hours=-5)))
+            self.assertEqual(list(agg_minus5.days.keys()), ["2026-11-30"])
+            self.assertAlmostEqual(agg_minus5.days["2026-11-30"].cost_total or 0.0, 1.0 + 0.05 + 2.0, places=6)
+
+    def test_cache_covers_pi_files_and_missing_pi_folder_leaves_gemini_cli_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            data_dir = root / "data"
+            gem_file = home / ".gemini" / "tmp" / "proj1" / "chats" / "session-1.jsonl"
+            _write_jsonl(
+                gem_file,
+                [
+                    {
+                        "type": "gemini",
+                        "id": "g1",
+                        "timestamp": "2026-12-01T08:00:00Z",
+                        "model": "gemini-4-neon",
+                        "tokens": {"input": 1000, "cached": 200, "output": 100, "thoughts": 50},
+                    }
+                ],
+            )
+
+            # 1) Without pi folder: totals unchanged, only gemini-cli source present
+            res_only_gem = cache.load_all_file_records(home_dir=home, data_dir=data_dir)
+            self.assertEqual(len(res_only_gem), 1)
+            sum_only_gem = usage.aggregate_records(res_only_gem, pricing.BUNDLED_PRICES, local_tz=dt.timezone.utc)
+            self.assertEqual(list(sum_only_gem.sources.keys()), [usage.SOURCE_GEMINI_CLI])
+            gem_expected_cost = (800 * 3.0 + 200 * 0.15 + 150 * 15.0) / 1e6
+            self.assertAlmostEqual(sum_only_gem.models["gemini-4-neon"].cost_total or 0.0, gem_expected_cost, places=10)
+
+            # 2) Add a pi session file: both files discovered & cached
+            pi_file = home / ".pi" / "agent" / "sessions" / "--demo--" / "2026-12-01T10-00-00-000Z_s1.jsonl"
+            pi_file.parent.mkdir(parents=True, exist_ok=True)
+            pi_file.write_text(PI_FIXTURE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+            pi_parsed: list[Path] = []
+            gem_parsed: list[Path] = []
+
+            def spy_gem(p: Path) -> list[usage.MessageRecord]:
+                gem_parsed.append(p)
+                return usage.parse_session_file(p)
+
+            def spy_pi(p: Path) -> list[usage.MessageRecord]:
+                pi_parsed.append(p)
+                return usage.parse_pi_session_file(p)
+
+            res_both = cache.load_all_file_records(
+                home_dir=home, data_dir=data_dir, parser=spy_gem, pi_parser=spy_pi
+            )
+            self.assertEqual(len(res_both), 2)
+            # gem_file was already cached, only pi_file is parsed
+            self.assertEqual(gem_parsed, [])
+            self.assertEqual(pi_parsed, [pi_file])
+
+            # 3) Repeat load: neither file re-parsed, and source field preserved from cache
+            gem_parsed.clear()
+            pi_parsed.clear()
+            res_cached = cache.load_all_file_records(
+                home_dir=home, data_dir=data_dir, parser=spy_gem, pi_parser=spy_pi
+            )
+            self.assertEqual(gem_parsed, [])
+            self.assertEqual(pi_parsed, [])
+            sum_cached = usage.aggregate_records(res_cached, pricing.BUNDLED_PRICES, local_tz=dt.timezone.utc)
+            self.assertEqual(set(sum_cached.sources.keys()), {usage.SOURCE_GEMINI_CLI, usage.SOURCE_PI})
+            self.assertEqual(sum_cached.sources[usage.SOURCE_GEMINI_CLI].calls, 1)
+            self.assertEqual(sum_cached.sources[usage.SOURCE_PI].calls, 3)
+
+            # 4) Touch pi file mtime -> only pi file re-parsed
+            st = pi_file.stat()
+            os.utime(pi_file, (st.st_atime, st.st_mtime + 10.0))
+            cache.load_all_file_records(
+                home_dir=home, data_dir=data_dir, parser=spy_gem, pi_parser=spy_pi
+            )
+            self.assertEqual(gem_parsed, [])
+            self.assertEqual(pi_parsed, [pi_file])
 
 
 if __name__ == "__main__":

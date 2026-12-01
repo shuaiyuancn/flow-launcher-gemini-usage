@@ -14,6 +14,7 @@ NL = chr(10)
 DATE_QUERY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MAX_DAYS_ROWS = 31
 LOG_GLOB_DISPLAY = "~/.gemini/tmp/*/chats/session-*.jsonl"
+PI_LOG_GLOB_DISPLAY = "~/.pi/agent/sessions/*/*.jsonl"
 
 
 def fmt_tokens(value: float) -> str:
@@ -90,16 +91,18 @@ def make_open_report_item() -> dict[str, Any]:
 
 def make_no_logs_item() -> dict[str, Any]:
     return make_flow_item(
-        title="No Gemini CLI logs found",
-        subtitle=f"Looked in {LOG_GLOB_DISPLAY}",
+        title="No Gemini usage logs found",
+        subtitle=f"Looked in {LOG_GLOB_DISPLAY} and {PI_LOG_GLOB_DISPLAY}",
         method="copy",
         parameters=[LOG_GLOB_DISPLAY],
         preview_description=(
-            "No local Gemini CLI session logs were found."
+            "No local Gemini CLI or pi session logs were found."
             + NL
-            + f"Search pattern: {LOG_GLOB_DISPLAY}"
+            + f"Gemini CLI pattern: {LOG_GLOB_DISPLAY}"
             + NL
-            + "Run Gemini CLI to generate session logs, then query again."
+            + f"pi pattern: {PI_LOG_GLOB_DISPLAY}"
+            + NL
+            + "Run Gemini CLI or pi (with Google models) to generate session logs, then query again."
         ),
     )
 
@@ -144,6 +147,7 @@ def _aggregate_window(
     int,
     float | None,
     dict[str, usage.ModelStats],
+    dict[str, usage.SourceStats],
     usage.DayStats | None,
 ]:
     calls = 0
@@ -157,6 +161,7 @@ def _aggregate_window(
     cost_sum = 0.0
     sessions_set: set[str] = set()
     models_map: dict[str, usage.ModelStats] = {}
+    sources_map: dict[str, usage.SourceStats] = {}
     busiest: usage.DayStats | None = None
 
     for day in day_list:
@@ -182,6 +187,13 @@ def _aggregate_window(
                 agg_m = usage.ModelStats(model=m_name)
                 models_map[m_name] = agg_m
             agg_m.merge(ms)
+
+        for src_name, ss in day.sources.items():
+            agg_s = sources_map.get(src_name)
+            if agg_s is None:
+                agg_s = usage.SourceStats(source=src_name)
+                sources_map[src_name] = agg_s
+            agg_s.merge(ss)
 
         if day.calls > 0:
             if busiest is None:
@@ -212,6 +224,7 @@ def _aggregate_window(
         unpriced_calls,
         cost_total,
         models_map,
+        sources_map,
         busiest,
     )
 
@@ -229,6 +242,7 @@ def _build_window_item(label: str, day_list: list[usage.DayStats]) -> dict[str, 
         unpriced_calls,
         cost_total,
         models_map,
+        sources_map,
         busiest,
     ) = _aggregate_window(day_list)
 
@@ -248,6 +262,25 @@ def _build_window_item(label: str, day_list: list[usage.DayStats]) -> dict[str, 
         f"Output: {fmt_tokens(output)}",
         f"Thinking: {fmt_tokens(thoughts)}",
     ]
+
+    if sources_map:
+        lines.append("By source:")
+        sorted_sources = sorted(
+            sources_map.values(),
+            key=lambda s: (
+                s.cost_total if s.cost_total is not None else -1.0,
+                s.total_tokens,
+                s.source,
+            ),
+            reverse=True,
+        )
+        for ss in sorted_sources:
+            s_label = usage.format_source_label(ss.source)
+            s_cost = fmt_cost_label(ss.cost_total, ss.calls, ss.unpriced_calls)
+            lines.append(
+                f"  {s_label}: {s_cost} ({fmt_tokens(ss.total_tokens)} tokens, "
+                f"{_plural(ss.calls, 'call')}, {_plural(ss.sessions, 'session')})"
+            )
 
     if models_map:
         lines.append("Cost per model:")
@@ -281,7 +314,10 @@ def _build_window_item(label: str, day_list: list[usage.DayStats]) -> dict[str, 
     )
 
 
-def _build_model_item(ms: usage.ModelStats) -> dict[str, Any]:
+def _build_model_item(
+    ms: usage.ModelStats,
+    sources_map: dict[str, usage.SourceStats] | None = None,
+) -> dict[str, Any]:
     cost_str = fmt_cost_label(ms.cost_total, ms.calls, ms.unpriced_calls)
     title = f"{ms.model} {MID_DOT} {cost_str}"
     subtitle = f"{fmt_tokens(ms.total_tokens)} tokens {MID_DOT} {_plural(ms.calls, 'call')}"
@@ -303,6 +339,83 @@ def _build_model_item(ms: usage.ModelStats) -> dict[str, Any]:
         )
     else:
         lines.append("Cost breakdown: no price available for this model")
+
+    if sources_map:
+        source_models = [
+            (src_name, ss.models[ms.model])
+            for src_name, ss in sources_map.items()
+            if ms.model in ss.models
+        ]
+        if source_models:
+            lines.append("By source:")
+            source_models.sort(
+                key=lambda item: (
+                    item[1].cost_total if item[1].cost_total is not None else -1.0,
+                    item[1].total_tokens,
+                    item[0],
+                ),
+                reverse=True,
+            )
+            for src_name, sm in source_models:
+                s_label = usage.format_source_label(src_name)
+                s_cost = fmt_cost_label(sm.cost_total, sm.calls, sm.unpriced_calls)
+                lines.append(
+                    f"  {s_label}: {s_cost} ({fmt_tokens(sm.total_tokens)} tokens, {_plural(sm.calls, 'call')})"
+                )
+
+    return make_flow_item(
+        title=title,
+        subtitle=subtitle,
+        method="copy",
+        parameters=[f"{title} ({subtitle})"],
+        preview_description=NL.join(lines),
+    )
+
+
+def _build_source_item(ss: usage.SourceStats) -> dict[str, Any]:
+    label = usage.format_source_label(ss.source)
+    cost_str = fmt_cost_label(ss.cost_total, ss.calls, ss.unpriced_calls)
+    title = f"{label} {MID_DOT} {cost_str}"
+    subtitle = (
+        f"{fmt_tokens(ss.total_tokens)} tokens "
+        f"{MID_DOT} {_plural(ss.calls, 'call')} "
+        f"{MID_DOT} {_plural(ss.sessions, 'session')}"
+    )
+    source_header = (
+        f"Source: {label} ({ss.source})" if label != ss.source else f"Source: {label}"
+    )
+    lines = [
+        source_header,
+        f"Estimated cost: {cost_str}",
+        f"Calls: {ss.calls:,}",
+        f"Sessions: {ss.sessions:,}",
+        f"Total tokens: {fmt_tokens(ss.total_tokens)}",
+        f"Uncached input: {fmt_tokens(ss.uncached_input_tokens)}",
+        f"Cached input: {fmt_tokens(ss.cached_tokens)}",
+        f"Output: {fmt_tokens(ss.output_tokens)}",
+        f"Thinking: {fmt_tokens(ss.thoughts_tokens)}",
+    ]
+    if ss.priced_calls > 0:
+        lines.append(
+            f"Cost breakdown: in {fmt_usd(ss.cost_input or 0.0)}, "
+            f"cached {fmt_usd(ss.cost_cached or 0.0)}, "
+            f"out+thinking {fmt_usd(ss.cost_output or 0.0)}"
+        )
+    else:
+        lines.append("Cost breakdown: no price available for these models")
+
+    if ss.models:
+        lines.append("Cost per model:")
+        sorted_models = sorted(
+            ss.models.values(),
+            key=lambda m: (m.cost_total if m.cost_total is not None else -1.0, m.total_tokens),
+            reverse=True,
+        )
+        for ms in sorted_models:
+            m_cost = fmt_cost_label(ms.cost_total, ms.calls, ms.unpriced_calls)
+            lines.append(
+                f"  {ms.model}: {m_cost} ({fmt_tokens(ms.total_tokens)} tokens, {_plural(ms.calls, 'call')})"
+            )
 
     return make_flow_item(
         title=title,
@@ -395,7 +508,21 @@ def build_query_results(
         )
         if not sorted_models:
             return [make_no_logs_item()]
-        return [_build_model_item(ms) for ms in sorted_models]
+        return [_build_model_item(ms, summary.sources) for ms in sorted_models]
+
+    if cmd == "sources":
+        sorted_sources = sorted(
+            summary.sources.values(),
+            key=lambda s: (
+                s.cost_total if s.cost_total is not None else -1.0,
+                s.total_tokens,
+                s.source,
+            ),
+            reverse=True,
+        )
+        if not sorted_sources:
+            return [make_no_logs_item()]
+        return [_build_source_item(ss) for ss in sorted_sources]
 
     if cmd == "days":
         newest_days = sorted(summary.days.keys(), reverse=True)[:MAX_DAYS_ROWS]
@@ -416,13 +543,15 @@ def build_query_results(
     return [
         make_flow_item(
             title=f"Unknown command: {query_text.strip()}",
-            subtitle="Try: gem, gem models, gem days, gem week, gem month, gem YYYY-MM-DD, gem report, gem refresh",
+            subtitle="Try: gem, gem sources, gem models, gem days, gem week, gem month, gem YYYY-MM-DD, gem report, gem refresh",
             method="copy",
             parameters=[query_text.strip()],
             preview_description=(
                 "Available commands:"
                 + NL
                 + "  gem            Today, Last 7 days, This month, All time, Open full report"
+                + NL
+                + "  gem sources    Usage and estimated cost per source (Gemini CLI, pi)"
                 + NL
                 + "  gem models     Usage and estimated cost per model"
                 + NL

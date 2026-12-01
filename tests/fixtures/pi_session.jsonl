@@ -1,0 +1,17 @@
+{"type":"session","version":3,"id":"sess-fixture-001","timestamp":"2026-12-01T10:00:00.000Z","cwd":"/tmp/demo"}
+{"type":"model_change","id":"mc-1","parentId":null,"timestamp":"2026-12-01T10:00:00.100Z","provider":"google","modelId":"gemini-4-neon"}
+{"type":"thinking_level_change","id":"tl-1","parentId":"mc-1","timestamp":"2026-12-01T10:00:00.200Z","thinkingLevel":"medium"}
+{"type":"message","id":"u-1","parentId":"tl-1","timestamp":"2026-12-01T10:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Explain usage metrics"}],"timestamp":1796119201000}}
+not valid json {broken line
+[1, 2, 3]
+"plain string with usage keyword"
+{"type":"message","id":"a-anthropic","parentId":"u-1","timestamp":"2026-12-01T10:00:02.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4","responseId":"resp-anth-1","usage":{"input":5000,"output":400,"cacheRead":1000,"cacheWrite":200,"reasoning":50,"totalTokens":6600,"cost":{"total":0.05}}}}
+{"type":"message","id":"a-openai","parentId":"a-anthropic","timestamp":"2026-12-01T10:00:03.000Z","message":{"role":"assistant","provider":"openai","model":"gpt-5","responseId":"resp-oai-1","usage":{"input":3000,"output":200,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":3200,"cost":{"total":0.02}}}}
+{"type":"message","id":"a-no-usage","parentId":"a-openai","timestamp":"2026-12-01T10:00:04.000Z","message":{"role":"assistant","provider":"google","model":"gemini-4-neon","responseId":"resp-nousage"}}
+{"type":"message","id":"a-bad-usage","parentId":"a-no-usage","timestamp":"2026-12-01T10:00:04.500Z","message":{"role":"assistant","provider":"google","model":"gemini-4-neon","usage":123}}
+{"type":"message","id":"a-dup-resp-1","parentId":"a-bad-usage","timestamp":"2026-12-01T10:00:05.000Z","message":{"role":"assistant","provider":"google","model":"gemini-4-neon","responseId":"resp-neon-exact","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":110,"cost":{"total":99.0}}}}
+{"type":"message","id":"a-dup-resp-2","parentId":"a-dup-resp-1","timestamp":"2026-12-01T10:00:06.000Z","message":{"role":"assistant","provider":"google","model":"gemini-4-neon","responseId":"resp-neon-exact","usage":{"input":2125,"output":132,"cacheRead":1805,"cacheWrite":0,"reasoning":88,"totalTokens":4062,"cost":{"input":0.0,"output":0.0,"cacheRead":0.0,"cacheWrite":0.0,"total":999.99}}}}
+{"type":"message","id":"a-tool","parentId":"a-dup-resp-2","timestamp":"2026-12-01T10:00:07.000Z","message":{"role":"toolResult","toolCallId":"tc-1","toolName":"read","content":[{"type":"text","text":"usage data"}]}}
+{"type":"message","id":"a-cachewrite","parentId":"a-tool","timestamp":"2026-12-01T10:00:08.000Z","message":{"role":"assistant","provider":"google","model":"gemini-4-carbon","responseId":"resp-cw-1","usage":{"input":1000,"output":200,"cacheRead":500,"cacheWrite":300,"reasoning":60,"totalTokens":2000,"cost":{"total":0.01}}}}
+{"type":"message","id":"a-local-dup","parentId":"a-cachewrite","timestamp":"2026-12-01T10:00:09.000Z","message":{"role":"assistant","provider":"google","model":"gemini-3.8-flash","usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"reasoning":5,"totalTokens":120}}}
+{"type":"message","id":"a-local-dup","parentId":"a-cachewrite","timestamp":"2026-12-01T10:00:10.000Z","message":{"role":"assistant","provider":"google","model":"gemini-3.8-flash","usage":{"input":400,"output":50,"cacheRead":100,"cacheWrite":0,"reasoning":10,"totalTokens":550}}}

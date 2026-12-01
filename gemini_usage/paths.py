@@ -1,4 +1,4 @@
-"""Path discovery helpers for Gemini CLI logs and Flow Launcher plugin data."""
+"""Path discovery helpers for Gemini CLI and pi agent logs and plugin data."""
 
 from __future__ import annotations
 
@@ -65,6 +65,16 @@ def discover_session_files(home_dir: Path | None = None) -> list[Path]:
     if not base.is_dir():
         return []
     pattern = os.path.join(str(base), "*", "chats", "session-*.jsonl")
+    matches = glob.glob(pattern)
+    return sorted(Path(p) for p in matches if os.path.isfile(p))
+
+
+def discover_pi_session_files(home_dir: Path | None = None) -> list[Path]:
+    """Find all ~/.pi/agent/sessions/<cwd-slug>/*.jsonl files."""
+    base = get_home_dir(home_dir) / ".pi" / "agent" / "sessions"
+    if not base.is_dir():
+        return []
+    pattern = os.path.join(str(base), "*", "*.jsonl")
     matches = glob.glob(pattern)
     return sorted(Path(p) for p in matches if os.path.isfile(p))
 
