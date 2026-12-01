@@ -72,6 +72,27 @@ class TestPaths(unittest.TestCase):
             found = paths.discover_session_files(home_dir=home)
             self.assertEqual(sorted(found), sorted([s1, s2]))
 
+    def test_discover_pi_session_files_and_missing_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            # Missing ~/.pi/agent/sessions returns empty list without error
+            self.assertEqual(paths.discover_pi_session_files(home_dir=home), [])
+
+            slug_a = home / ".pi" / "agent" / "sessions" / "--proj-a--"
+            slug_b = home / ".pi" / "agent" / "sessions" / "--proj-b--"
+            slug_a.mkdir(parents=True)
+            slug_b.mkdir(parents=True)
+
+            p1 = slug_a / "2026-12-01T10-00-00-000Z_abc.jsonl"
+            p2 = slug_b / "2026-12-01T11-00-00-000Z_def.jsonl"
+            ignored_txt = slug_a / "notes.txt"
+            ignored_root = home / ".pi" / "agent" / "sessions" / "top.jsonl"
+            for f in (p1, p2, ignored_txt, ignored_root):
+                f.write_text("", encoding="utf-8")
+
+            found = paths.discover_pi_session_files(home_dir=home)
+            self.assertEqual(sorted(found), sorted([p1, p2]))
+
 
 class TestDateAwarePricingAndCost(unittest.TestCase):
     def test_bundled_defaults_gemini_4_neon(self) -> None:

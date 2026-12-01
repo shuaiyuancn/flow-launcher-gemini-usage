@@ -1,4 +1,4 @@
-"""JSON per-file cache keyed by (path, size, mtime) for Gemini session logs."""
+"""JSON per-file cache keyed by (path, size, mtime) for Gemini CLI and pi session logs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from gemini_usage import paths, usage
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 
 def _load_cache_file(cache_path: Path) -> dict[str, dict[str, Any]]:
@@ -69,19 +69,27 @@ def load_all_file_records(
     data_dir: Path | None = None,
     force_rebuild: bool = False,
     parser: Callable[[Path], list[usage.MessageRecord]] = usage.parse_session_file,
+    pi_parser: Callable[[Path], list[usage.MessageRecord]] = usage.parse_pi_session_file,
 ) -> list[usage.FileRecords]:
-    """Load deduplicated records for all session files using a (path, size, mtime) cache."""
+    """Load deduplicated records for all Gemini CLI and pi session files using a (path, size, mtime) cache."""
     resolved_data = data_dir if data_dir is not None else paths.get_data_dir()
     cache_path = paths.get_usage_cache_path(resolved_data)
 
-    session_files = paths.discover_session_files(home_dir=home_dir)
+    gemini_files = paths.discover_session_files(home_dir=home_dir)
+    pi_files = paths.discover_pi_session_files(home_dir=home_dir)
+    discovered: list[tuple[str, Path, Callable[[Path], list[usage.MessageRecord]]]] = [
+        (usage.SOURCE_GEMINI_CLI, p, parser) for p in gemini_files
+    ] + [
+        (usage.SOURCE_PI, p, pi_parser) for p in pi_files
+    ]
+
     cached_files = {} if force_rebuild else _load_cache_file(cache_path)
 
     new_cache: dict[str, dict[str, Any]] = {}
     results: list[usage.FileRecords] = []
     dirty = force_rebuild or not cache_path.is_file()
 
-    for file_path in session_files:
+    for source, file_path, file_parser in discovered:
         try:
             st = file_path.stat()
         except OSError:
@@ -96,26 +104,30 @@ def load_all_file_records(
             entry is not None
             and entry.get("size") == size
             and entry.get("mtime") == mtime
+            and entry.get("source", usage.SOURCE_GEMINI_CLI) == source
         ):
             records = _decode_records(entry.get("records"))
 
         if records is None:
-            records = parser(file_path)
+            records = file_parser(file_path)
             dirty = True
             new_cache[key] = {
                 "size": size,
                 "mtime": mtime,
+                "source": source,
                 "records": [r.to_compact() for r in records],
             }
         else:
             new_cache[key] = entry  # type: ignore[assignment]
 
-        results.append(usage.FileRecords(path=key, mtime=mtime, records=records))
+        results.append(
+            usage.FileRecords(path=key, mtime=mtime, records=records, source=source)
+        )
 
     if len(new_cache) != len(cached_files):
         dirty = True
 
-    if dirty and (session_files or cache_path.is_file()):
+    if dirty and (discovered or cache_path.is_file()):
         _save_cache_file(cache_path, new_cache)
 
     return results

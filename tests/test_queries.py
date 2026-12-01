@@ -298,6 +298,81 @@ class TestQueries(unittest.TestCase):
         self.assertIn("cache", rows_err[0]["Title"].lower())
         self.assertIn("timeout", rows_err[0]["Preview"]["Description"].lower())
 
+    def test_sources_query_and_preview_source_split(self) -> None:
+        files = [
+            usage.FileRecords(
+                path="/home/u/.gemini/tmp/p1/chats/session-a.jsonl",
+                mtime=100.0,
+                source=usage.SOURCE_GEMINI_CLI,
+                records=[
+                    usage.MessageRecord(
+                        msg_id="g1",
+                        timestamp="2026-12-01T10:00:00Z",
+                        model="gemini-4-neon",
+                        input_tokens=1_000_000,
+                        cached_tokens=200_000,
+                        output_tokens=100_000,
+                        thoughts_tokens=50_000,
+                        source=usage.SOURCE_GEMINI_CLI,
+                    ),
+                ],
+            ),
+            usage.FileRecords(
+                path="/home/u/.pi/agent/sessions/--demo--/s1.jsonl",
+                mtime=110.0,
+                source=usage.SOURCE_PI,
+                records=[
+                    usage.MessageRecord(
+                        msg_id="resp-pi-1",
+                        timestamp="2026-12-01T11:00:00Z",
+                        model="gemini-4-neon",
+                        input_tokens=500_000,
+                        cached_tokens=100_000,
+                        output_tokens=40_000,
+                        thoughts_tokens=10_000,
+                        source=usage.SOURCE_PI,
+                    ),
+                ],
+            ),
+        ]
+        summary = usage.aggregate_records(files, pricing.BUNDLED_PRICES, local_tz=dt.timezone.utc)
+
+        # `gem sources` returns one row per source with tokens, calls, and estimated cost
+        src_rows = queries.build_query_results("sources", summary, today=dt.date(2026, 12, 1))
+        self.assertEqual(len(src_rows), 2)
+        for item in src_rows:
+            self._assert_valid_flow_item(item)
+            self.assertIn("est.", item["Title"])
+            self.assertIn("tokens", item["SubTitle"])
+            self.assertIn("call", item["SubTitle"])
+
+        titles = [r["Title"] for r in src_rows]
+        self.assertTrue(any("Gemini CLI" in t for t in titles))
+        self.assertTrue(any(t.startswith("pi ") for t in titles))
+
+        # Default stats rows still return 5 rows and preview text shows per-source split
+        default_rows = queries.build_query_results("", summary, today=dt.date(2026, 12, 1))
+        self.assertEqual(len(default_rows), 5)
+        today_preview = default_rows[0]["Preview"]["Description"]
+        self.assertIn("By source:", today_preview)
+        self.assertIn("Gemini CLI", today_preview)
+        self.assertIn("pi:", today_preview)
+
+        # Model row preview also shows per-source split
+        model_rows = queries.build_query_results("models", summary, today=dt.date(2026, 12, 1))
+        self.assertEqual(len(model_rows), 1)
+        self.assertIn("By source:", model_rows[0]["Preview"]["Description"])
+        self.assertIn("Gemini CLI", model_rows[0]["Preview"]["Description"])
+        self.assertIn("pi:", model_rows[0]["Preview"]["Description"])
+
+    def test_sources_query_when_no_logs_returns_friendly_row(self) -> None:
+        empty = usage.UsageSummary(days={}, models={}, file_count=0)
+        rows = queries.build_query_results("sources", empty, today=dt.date(2026, 12, 1))
+        self.assertEqual(len(rows), 1)
+        self._assert_valid_flow_item(rows[0])
+        combined = rows[0]["Title"] + " " + rows[0]["SubTitle"] + " " + rows[0]["Preview"]["Description"]
+        self.assertIn("~/.pi/agent/sessions/*/*.jsonl", combined)
+
 
 if __name__ == "__main__":
     unittest.main()

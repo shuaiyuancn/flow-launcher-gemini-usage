@@ -20,6 +20,27 @@ MONTH_ABBR = (
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 )
 
+SOURCE_LABELS: dict[str, str] = {
+    "gemini-cli": "Gemini CLI",
+    "pi": "pi",
+}
+
+SOURCE_SERIES_CLASSES: dict[str, str] = {
+    "gemini-cli": "series-input",
+    "pi": "series-thinking",
+}
+FALLBACK_SOURCE_CLASSES = ("series-cached", "series-output", "series-input", "series-thinking")
+
+
+def format_source_label(source: str) -> str:
+    return SOURCE_LABELS.get(source, source)
+
+
+def source_series_class(source: str, index: int = 0) -> str:
+    if source in SOURCE_SERIES_CLASSES:
+        return SOURCE_SERIES_CLASSES[source]
+    return FALLBACK_SOURCE_CLASSES[index % len(FALLBACK_SOURCE_CLASSES)]
+
 
 def parse_iso_date(value: str) -> dt.date | None:
     """Parse a YYYY-MM-DD prefix into a datetime.date, or return None."""
@@ -278,6 +299,7 @@ def aggregate_usage(data: dict[str, Any]) -> dict[str, Any]:
 
     day_map: dict[str, dict[str, Any]] = {}
     model_totals: dict[str, dict[str, float]] = {}
+    day_source_totals: dict[str, dict[str, Any]] = {}
 
     for entry in raw_days:
         if not isinstance(entry, dict):
@@ -309,60 +331,108 @@ def aggregate_usage(data: dict[str, Any]) -> dict[str, Any]:
         rec["sessions"] += round(safe_float(entry.get("sessions")))
 
         models = entry.get("models")
-        if not isinstance(models, dict):
-            continue
-        for model_name, fields in models.items():
-            if not isinstance(fields, dict):
-                continue
-            m_key = str(model_name)
-            inp = safe_float(fields.get("input"))
-            cached = safe_float(fields.get("cached"))
-            uncached = max(0.0, inp - cached)
-            out = safe_float(fields.get("output"))
-            thoughts = safe_float(fields.get("thoughts"))
-            calls = safe_float(fields.get("calls"))
-            (c_in, c_cache, c_out), has_price = resolve_model_costs_status(
-                fields, prices, m_key, day_str
-            )
-            c_total = c_in + c_cache + c_out
-            tok_total = uncached + cached + out + thoughts
+        if isinstance(models, dict):
+            for model_name, fields in models.items():
+                if not isinstance(fields, dict):
+                    continue
+                m_key = str(model_name)
+                inp = safe_float(fields.get("input"))
+                cached = safe_float(fields.get("cached"))
+                uncached = max(0.0, inp - cached)
+                out = safe_float(fields.get("output"))
+                thoughts = safe_float(fields.get("thoughts"))
+                calls = safe_float(fields.get("calls"))
+                (c_in, c_cache, c_out), has_price = resolve_model_costs_status(
+                    fields, prices, m_key, day_str
+                )
+                c_total = c_in + c_cache + c_out
+                tok_total = uncached + cached + out + thoughts
 
-            rec["calls"] += calls
-            rec["input"] += inp
-            rec["uncached_input"] += uncached
-            rec["cached"] += cached
-            rec["output"] += out
-            rec["thoughts"] += thoughts
-            rec["tokens"] += tok_total
-            rec["cost_input"] += c_in
-            rec["cost_cached"] += c_cache
-            rec["cost_output"] += c_out
-            rec["cost_total"] += c_total
-            if has_price:
-                rec["has_priced"] = True
-            else:
-                rec["has_unpriced"] = True
+                rec["calls"] += calls
+                rec["input"] += inp
+                rec["uncached_input"] += uncached
+                rec["cached"] += cached
+                rec["output"] += out
+                rec["thoughts"] += thoughts
+                rec["tokens"] += tok_total
+                rec["cost_input"] += c_in
+                rec["cost_cached"] += c_cache
+                rec["cost_output"] += c_out
+                rec["cost_total"] += c_total
+                if has_price:
+                    rec["has_priced"] = True
+                else:
+                    rec["has_unpriced"] = True
 
-            mt = model_totals.setdefault(
-                m_key,
-                {
-                    "calls": 0.0,
-                    "input": 0.0,
-                    "cached": 0.0,
-                    "output": 0.0,
-                    "thoughts": 0.0,
-                    "cost": 0.0,
-                    "has_priced": 0.0,
-                },
-            )
-            mt["calls"] += calls
-            mt["input"] += inp
-            mt["cached"] += cached
-            mt["output"] += out
-            mt["thoughts"] += thoughts
-            mt["cost"] += c_total
-            if has_price:
-                mt["has_priced"] = 1.0
+                mt = model_totals.setdefault(
+                    m_key,
+                    {
+                        "calls": 0.0,
+                        "input": 0.0,
+                        "cached": 0.0,
+                        "output": 0.0,
+                        "thoughts": 0.0,
+                        "cost": 0.0,
+                        "has_priced": 0.0,
+                    },
+                )
+                mt["calls"] += calls
+                mt["input"] += inp
+                mt["cached"] += cached
+                mt["output"] += out
+                mt["thoughts"] += thoughts
+                mt["cost"] += c_total
+                if has_price:
+                    mt["has_priced"] = 1.0
+
+        day_sources = entry.get("sources")
+        if isinstance(day_sources, dict):
+            for src_name, sfields in day_sources.items():
+                if not isinstance(sfields, dict):
+                    continue
+                s_key = str(src_name)
+                s_inp = safe_float(sfields.get("input"))
+                s_cached = safe_float(sfields.get("cached"))
+                s_out = safe_float(sfields.get("output"))
+                s_thoughts = safe_float(sfields.get("thoughts"))
+                s_calls = safe_float(sfields.get("calls"))
+                s_sessions = safe_float(sfields.get("sessions"))
+                has_src_costs = (
+                    isinstance(sfields.get("cost_input"), (int, float))
+                    and isinstance(sfields.get("cost_cached"), (int, float))
+                    and isinstance(sfields.get("cost_output"), (int, float))
+                )
+                s_cost = (
+                    safe_float(sfields.get("cost_input"))
+                    + safe_float(sfields.get("cost_cached"))
+                    + safe_float(sfields.get("cost_output"))
+                )
+                rec[f"source_cost_{s_key}"] = rec.get(f"source_cost_{s_key}", 0.0) + s_cost
+
+                st = day_source_totals.setdefault(
+                    s_key,
+                    {
+                        "source": s_key,
+                        "label": str(sfields.get("label") or format_source_label(s_key)),
+                        "sessions": 0.0,
+                        "calls": 0.0,
+                        "input": 0.0,
+                        "cached": 0.0,
+                        "output": 0.0,
+                        "thoughts": 0.0,
+                        "cost": 0.0,
+                        "has_priced": 0.0,
+                    },
+                )
+                st["sessions"] += s_sessions
+                st["calls"] += s_calls
+                st["input"] += s_inp
+                st["cached"] += s_cached
+                st["output"] += s_out
+                st["thoughts"] += s_thoughts
+                st["cost"] += s_cost
+                if has_src_costs:
+                    st["has_priced"] = 1.0
 
     active_dates = sorted(day_map.keys())
     calendar_days: list[dict[str, Any]] = []
@@ -469,12 +539,52 @@ def aggregate_usage(data: dict[str, Any]) -> dict[str, Any]:
         ),
         key=lambda row: (-row["cost"], row["model"]),
     )
+
+    raw_sources = data.get("sources")
+    source_rows: list[dict[str, Any]] = []
+    if isinstance(raw_sources, dict) and raw_sources:
+        for src_name, sfields in raw_sources.items():
+            if not isinstance(sfields, dict):
+                continue
+            s_key = str(src_name)
+            has_src_costs = (
+                isinstance(sfields.get("cost_input"), (int, float))
+                and isinstance(sfields.get("cost_cached"), (int, float))
+                and isinstance(sfields.get("cost_output"), (int, float))
+            )
+            s_cost = (
+                safe_float(sfields.get("cost_input"))
+                + safe_float(sfields.get("cost_cached"))
+                + safe_float(sfields.get("cost_output"))
+            )
+            source_rows.append(
+                {
+                    "source": s_key,
+                    "label": str(sfields.get("label") or format_source_label(s_key)),
+                    "sessions": safe_float(sfields.get("sessions")),
+                    "calls": safe_float(sfields.get("calls")),
+                    "input": safe_float(sfields.get("input")),
+                    "cached": safe_float(sfields.get("cached")),
+                    "output": safe_float(sfields.get("output")),
+                    "thoughts": safe_float(sfields.get("thoughts")),
+                    "cost": s_cost,
+                    "has_priced": 1.0 if has_src_costs else 0.0,
+                }
+            )
+    elif day_source_totals:
+        source_rows = list(day_source_totals.values())
+
+    sources_sorted = sorted(
+        source_rows,
+        key=lambda row: (-row["cost"], -row["calls"], row["source"]),
+    )
     active_days_desc = [day_map[d] for d in reversed(active_dates)]
 
     return {
         "calendar_days": calendar_days,
         "active_days_desc": active_days_desc,
         "models": models_sorted,
+        "sources": sources_sorted,
         "kpis": kpis,
     }
 
@@ -529,7 +639,7 @@ def render_stacked_bar_svg(
     y_base = pad_top + plot_h
 
     totals = [
-        sum(max(0.0, float(day[field])) for field, _, _ in series)
+        sum(max(0.0, float(day.get(field, 0.0))) for field, _, _ in series)
         for day in calendar_days
     ]
     max_val = max(totals) if totals else 0.0
@@ -598,7 +708,7 @@ def render_stacked_bar_svg(
             seg_rects: list[str] = []
             y_cursor = y_base
             for field, _, css_cls in series:
-                val = float(day[field])
+                val = float(day.get(field, 0.0))
                 if val <= 0:
                     continue
                 seg_h = val * scale_factor
@@ -702,6 +812,91 @@ def render_kpi_row(kpis: list[dict[str, Any]], currency: str) -> str:
             f"</article>"
         )
     return f'<section class="kpi-grid" aria-label="Usage summary">{"".join(cards)}</section>'
+
+
+def render_source_table(sources: list[dict[str, Any]], currency: str) -> str:
+    """Render the By source table with a Totals footer row."""
+    if not sources:
+        return '<p class="empty-state">No source usage recorded.</p>'
+
+    rows_html: list[str] = []
+    tot_sessions = tot_calls = tot_in = tot_cached = tot_out = tot_thoughts = tot_cost = 0.0
+    any_priced = False
+
+    for row in sources:
+        tot_sessions += row["sessions"]
+        tot_calls += row["calls"]
+        tot_in += row["input"]
+        tot_cached += row["cached"]
+        tot_out += row["output"]
+        tot_thoughts += row["thoughts"]
+        row_priced = bool(row.get("has_priced", 1.0))
+        if row_priced:
+            any_priced = True
+            tot_cost += row["cost"]
+            cost_display = format_money(row["cost"], currency)
+        else:
+            cost_display = "no price"
+
+        src_key = str(row["source"])
+        src_label = str(row.get("label") or format_source_label(src_key))
+        if src_label == src_key:
+            source_cell = f'<code>{html.escape(src_key)}</code>'
+        else:
+            source_cell = (
+                f'{html.escape(src_label)} '
+                f'<code>{html.escape(src_key)}</code>'
+            )
+
+        rows_html.append(
+            "<tr>"
+            f'<td class="col-model">{source_cell}</td>'
+            f'<td class="num">{html.escape(format_int(row["sessions"]))}</td>'
+            f'<td class="num">{html.escape(format_int(row["calls"]))}</td>'
+            f'<td class="num" title="{html.escape(format_int(row["input"]), quote=True)}">{html.escape(format_tokens(row["input"]))}</td>'
+            f'<td class="num" title="{html.escape(format_int(row["cached"]), quote=True)}">{html.escape(format_tokens(row["cached"]))}</td>'
+            f'<td class="num" title="{html.escape(format_int(row["output"]), quote=True)}">{html.escape(format_tokens(row["output"]))}</td>'
+            f'<td class="num" title="{html.escape(format_int(row["thoughts"]), quote=True)}">{html.escape(format_tokens(row["thoughts"]))}</td>'
+            f'<td class="num col-cost">{html.escape(cost_display)}</td>'
+            "</tr>"
+        )
+
+    tot_cost_display = (
+        format_money(tot_cost, currency)
+        if any_priced or tot_calls == 0
+        else "no price"
+    )
+    footer_html = (
+        "<tfoot><tr>"
+        '<th scope="row">Total</th>'
+        f'<td class="num">{html.escape(format_int(tot_sessions))}</td>'
+        f'<td class="num">{html.escape(format_int(tot_calls))}</td>'
+        f'<td class="num" title="{html.escape(format_int(tot_in), quote=True)}">{html.escape(format_tokens(tot_in))}</td>'
+        f'<td class="num" title="{html.escape(format_int(tot_cached), quote=True)}">{html.escape(format_tokens(tot_cached))}</td>'
+        f'<td class="num" title="{html.escape(format_int(tot_out), quote=True)}">{html.escape(format_tokens(tot_out))}</td>'
+        f'<td class="num" title="{html.escape(format_int(tot_thoughts), quote=True)}">{html.escape(format_tokens(tot_thoughts))}</td>'
+        f'<td class="num col-cost">{html.escape(tot_cost_display)}</td>'
+        "</tr></tfoot>"
+    )
+
+    return (
+        '<div class="table-wrap">'
+        '<table class="data-table">'
+        "<thead><tr>"
+        '<th scope="col">Source</th>'
+        '<th scope="col" class="num">Sessions</th>'
+        '<th scope="col" class="num">Calls</th>'
+        '<th scope="col" class="num">Input</th>'
+        '<th scope="col" class="num">Cached</th>'
+        '<th scope="col" class="num">Output</th>'
+        '<th scope="col" class="num">Thinking</th>'
+        '<th scope="col" class="num">Estimated cost</th>'
+        "</tr></thead>"
+        f'<tbody>{"".join(rows_html)}</tbody>'
+        f"{footer_html}"
+        "</table>"
+        "</div>"
+    )
 
 
 def render_model_table(models: list[dict[str, Any]], currency: str) -> str:
@@ -1520,7 +1715,8 @@ JS = """
         cost_input: 0,
         cost_cached: 0,
         cost_output: 0,
-        cost_total: 0
+        cost_total: 0,
+        sources: Object.create(null)
       };
     }
     var rec = dayIndex[dStr];
@@ -1552,6 +1748,32 @@ JS = """
       rec.cost_output += costs[2];
       rec.cost_total += costs[0] + costs[1] + costs[2];
     }
+    var daySources = entry.sources && typeof entry.sources === "object" ? entry.sources : {};
+    var srcNames = Object.keys(daySources);
+    for (var sIdx = 0; sIdx < srcNames.length; sIdx += 1) {
+      var sKey = srcNames[sIdx];
+      var sf = daySources[sKey];
+      if (!sf || typeof sf !== "object") {
+        continue;
+      }
+      var sInp = safeNum(sf.input);
+      var sCached = safeNum(sf.cached);
+      var sUncached = Math.max(0, sInp - sCached);
+      var sOut = safeNum(sf.output);
+      var sThoughts = safeNum(sf.thoughts);
+      var sCost = safeNum(sf.cost_input) + safeNum(sf.cost_cached) + safeNum(sf.cost_output);
+      if (!rec.sources[sKey]) {
+        rec.sources[sKey] = {
+          label: typeof sf.label === "string" && sf.label ? sf.label : sKey,
+          calls: 0,
+          tokens: 0,
+          cost: 0
+        };
+      }
+      rec.sources[sKey].calls += safeNum(sf.calls);
+      rec.sources[sKey].tokens += sUncached + sCached + sOut + sThoughts;
+      rec.sources[sKey].cost += sCost;
+    }
   }
 
   function getDayRecord(dateStr) {
@@ -1570,7 +1792,8 @@ JS = """
       cost_input: 0,
       cost_cached: 0,
       cost_output: 0,
-      cost_total: 0
+      cost_total: 0,
+      sources: Object.create(null)
     };
   }
 
@@ -1649,7 +1872,27 @@ JS = """
     }
 
     var rows = el("div", "tt-rows");
-    if (chartType === "cost") {
+    var srcKeys = rec.sources ? Object.keys(rec.sources) : [];
+    var sourceSwatchMap = { "gemini-cli": "series-input", "pi": "series-thinking" };
+    if (chartType === "source") {
+      srcKeys.sort(function (a, b) {
+        return rec.sources[b].cost - rec.sources[a].cost;
+      });
+      for (var si = 0; si < srcKeys.length; si += 1) {
+        var sk = srcKeys[si];
+        var sv = rec.sources[sk];
+        rows.appendChild(
+          buildRow(sv.label, formatMoney(sv.cost, true), sourceSwatchMap[sk] || "series-cached")
+        );
+      }
+      tooltipEl.appendChild(rows);
+      tooltipEl.appendChild(el("div", "tt-divider"));
+      tooltipEl.appendChild(buildRow("Estimated cost", formatMoney(rec.cost_total, false), "", "tt-total"));
+      var srcCallsWord = Math.round(rec.calls) === 1 ? "call" : "calls";
+      tooltipEl.appendChild(
+        el("div", "tt-meta", formatInt(rec.calls) + " " + srcCallsWord + " \u00b7 " + formatTokens(rec.tokens) + " tokens")
+      );
+    } else if (chartType === "cost") {
       rows.appendChild(buildRow("Uncached input", formatMoney(rec.cost_input, true), "series-input"));
       rows.appendChild(buildRow("Cached input", formatMoney(rec.cost_cached, true), "series-cached"));
       rows.appendChild(buildRow("Output + thinking", formatMoney(rec.cost_output, true), "series-output"));
@@ -1660,6 +1903,14 @@ JS = """
       tooltipEl.appendChild(
         el("div", "tt-meta", formatInt(rec.calls) + " " + callsWord + " \u00b7 " + formatTokens(rec.tokens) + " tokens")
       );
+      if (srcKeys.length > 0) {
+        var srcParts = [];
+        for (var ci = 0; ci < srcKeys.length; ci += 1) {
+          var cs = rec.sources[srcKeys[ci]];
+          srcParts.push(cs.label + ": " + formatMoney(cs.cost, true));
+        }
+        tooltipEl.appendChild(el("div", "tt-meta", srcParts.join(" \u00b7 ")));
+      }
     } else {
       rows.appendChild(buildRow("Uncached input", formatTokens(rec.uncached_input), "series-input"));
       rows.appendChild(buildRow("Cached", formatTokens(rec.cached), "series-cached"));
@@ -1672,6 +1923,14 @@ JS = """
       tooltipEl.appendChild(
         el("div", "tt-meta", formatInt(rec.calls) + " " + tokenCallsWord + " \u00b7 " + formatMoney(rec.cost_total, false) + " est.")
       );
+      if (srcKeys.length > 0) {
+        var tokSrcParts = [];
+        for (var ti = 0; ti < srcKeys.length; ti += 1) {
+          var ts = rec.sources[srcKeys[ti]];
+          tokSrcParts.push(ts.label + ": " + formatTokens(ts.tokens));
+        }
+        tooltipEl.appendChild(el("div", "tt-meta", tokSrcParts.join(" \u00b7 ")));
+      }
     }
   }
 
@@ -1777,6 +2036,7 @@ def build_html(data: dict[str, Any]) -> str:
     calendar_days = agg["calendar_days"]
     active_days_desc = agg["active_days_desc"]
     models = agg["models"]
+    sources = agg["sources"]
     kpis = agg["kpis"]
 
     # Supporting header line
@@ -1836,9 +2096,55 @@ def build_html(data: dict[str, Any]) -> str:
     token_legend = render_legend([(lbl, cls) for _, lbl, cls in token_series])
 
     kpi_html = render_kpi_row(kpis, currency)
+    source_table_html = render_source_table(sources, currency)
     model_table_html = render_model_table(models, currency)
     day_table_html = render_day_table(active_days_desc, currency)
     inlined_json = safe_inline_json(data)
+
+    source_chart_section = ""
+    if len(sources) > 1:
+        source_series = [
+            (
+                f"source_cost_{row['source']}",
+                str(row.get("label") or format_source_label(str(row["source"]))),
+                source_series_class(str(row["source"]), idx),
+            )
+            for idx, row in enumerate(sources)
+        ]
+        source_svg = render_stacked_bar_svg(
+            calendar_days=calendar_days,
+            chart_id="source",
+            aria_label="Daily estimated cost by source stacked bar chart",
+            series=source_series,
+            is_currency=True,
+            currency=currency,
+        )
+        source_legend = render_legend([(lbl, cls) for _, lbl, cls in source_series])
+        source_chart_section = f"""
+  <section class="card section-card" aria-labelledby="heading-daily-source">
+    <div class="section-header">
+      <div class="section-heading-group">
+        <h2 id="heading-daily-source" class="section-title">Daily estimated cost by source</h2>
+      </div>
+      {source_legend}
+    </div>
+    <div class="chart-wrap">
+      {source_svg}
+    </div>
+  </section>"""
+
+    source_table_section = ""
+    if sources:
+        source_table_section = f"""
+  <section class="card section-card" aria-labelledby="heading-by-source">
+    <div class="section-header">
+      <div class="section-heading-group">
+        <h2 id="heading-by-source" class="section-title">By source</h2>
+        <p class="section-note">Local Gemini API calls grouped by tool (Gemini CLI and pi).</p>
+      </div>
+    </div>
+    {source_table_html}
+  </section>"""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -1885,6 +2191,8 @@ def build_html(data: dict[str, Any]) -> str:
       {token_svg}
     </div>
   </section>
+{source_chart_section}
+{source_table_section}
 
   <section class="card section-card" aria-labelledby="heading-by-model">
     <div class="section-header">
